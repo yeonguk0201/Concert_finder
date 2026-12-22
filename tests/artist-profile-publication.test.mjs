@@ -44,15 +44,32 @@ test('profile apply is approved-only, identity/CAS fenced, immutable, private an
   await db.exec("update private.artist_profile_content set content=jsonb_set(content,'{music,0,checkedAt}',to_jsonb((now()-interval '8 days')::text))")
   assert.deepEqual((await visible()).music,[])
   await db.exec(await readFile(new URL('../supabase/migrations/20261222081000_artist_video_refresh.sql',import.meta.url),'utf8'))
+  await db.exec(await readFile(new URL('../supabase/migrations/20261222084000_artist_video_outage_grace.sql',import.meta.url),'utf8'))
   const due=async()=> (await db.query('select public.service_due_artist_videos() d')).rows[0].d
   const [row]=await due()
   assert.equal(row.id,video.id)
+  const record=reason=>db.query('select public.service_record_video_failures($1,$2,$3)',[id,row.version,{[video.id]:reason}])
+  assert.deepEqual((await visible()).music,[])
+  const checked=(await state()).content.music[0].checkedAt
+  await record('outage')
+  await record('outage')
+  assert.equal((await visible()).music[0].checkedAt,checked)
+  assert.equal((await due()).length,1)
+  await record('unavailable')
+  await record('outage')
+  assert.deepEqual((await visible()).music,[])
+  const boundary=await db.query(`select age, jsonb_array_length(private.visible_artist_videos(
+    jsonb_build_array(jsonb_build_object('id','a','checkedAt',stamp)),
+    jsonb_build_object('a',jsonb_build_object('reason','outage','checkedAt',stamp,'source','s')),'s')) n
+    from (select age,now()-age*interval '1 day' stamp from (values (28),(29),(30)) ages(age)) t order by age`)
+  assert.deepEqual(boundary.rows.map(r=>r.n),[1,0,0])
   const refresh=(extra={})=>db.query('select public.service_refresh_artist_videos($1,$2,$3)',
     [id,row.version,JSON.stringify([{...video,privacyStatus:'public',...extra}])])
   await assert.rejects(refresh({channelId:'other'}),/INVALID_VERIFICATION/)
   await assert.rejects(refresh({privacyStatus:'private'}),/INVALID_VERIFICATION/)
   await db.exec('update private.artist_profile_content set locked=true')
   assert.deepEqual(await due(),[])
+  await assert.rejects(record('outage'),/PROFILE_EDIT_CONFLICT/)
   await assert.rejects(refresh(),/PROFILE_EDIT_CONFLICT/)
   await db.exec('update private.artist_profile_content set locked=false')
   await refresh({title:'ignored',publisher:'Updated'})
@@ -63,6 +80,7 @@ test('profile apply is approved-only, identity/CAS fenced, immutable, private an
   await assert.rejects(refresh(),/PROFILE_EDIT_CONFLICT/)
   await db.exec("set role anon")
   await assert.rejects(due(),/permission denied/)
+  await assert.rejects(record('outage'),/permission denied/)
   await assert.rejects(refresh(),/permission denied/)
   assert.equal((await visible()).identity.bandId,id)
   await assert.rejects(state(),/permission denied/)
