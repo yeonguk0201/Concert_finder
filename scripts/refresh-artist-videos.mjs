@@ -16,7 +16,13 @@ export async function refreshVideos(client, key, fetcher = fetch) {
       const response = await fetcher(url, { headers: { 'X-Goog-Api-Key': key },
         signal: AbortSignal.timeout(20000), redirect: 'error' })
       if (!response.ok) {
-        for (const id of batch) items.set(id, { failure: 'YOUTUBE_HTTP_' + response.status })
+        const reason = response.status === 403 ? (await response.json().catch(() => null))?.error?.errors?.[0]?.reason : null
+        const outage = response.status >= 500 || [408, 429].includes(response.status)
+          || ['quotaExceeded', 'dailyLimitExceeded', 'rateLimitExceeded', 'userRateLimitExceeded'].includes(reason)
+        for (const id of batch) items.set(id, { failure: 'YOUTUBE_HTTP_' + response.status, outage })
+        if (outage && [403, 429].includes(response.status)) {
+          for (const id of ids.slice(start + 50)) items.set(id, { failure: 'DEFERRED', outage: true })
+        }
         if ([401, 403, 429].includes(response.status)) break
         continue
       }
@@ -25,19 +31,38 @@ export async function refreshVideos(client, key, fetcher = fetch) {
       for (const item of result.items) if (batch.includes(item.id)) items.set(item.id, item)
       for (const id of batch) if (!items.has(id)) items.set(id, { failure: 'NOT_RETURNED' })
     } catch {
-      for (const id of batch) items.set(id, { failure: 'YOUTUBE_REQUEST_FAILED' })
+      for (const id of batch) items.set(id, { failure: 'YOUTUBE_REQUEST_FAILED', outage: true })
     }
   }
 
   for (const [bandId, rows] of Map.groupBy(due, row => row.bandId)) {
     const fail = (code, count) => summary.failures.push({ bandId, code, count, at: new Date().toISOString() })
     const verified = []
+    const failures = Object.create(null)
     for (const { id, channelId } of rows) {
       const item = items.get(id)
-      if (!item || item.failure) fail(item?.failure ?? 'DEFERRED', 1)
-      else if (item.status?.privacyStatus !== 'public') fail('NOT_PUBLIC', 1)
-      else if (item.snippet?.channelId !== channelId || !item.snippet.channelTitle?.trim()) fail('CHANNEL_INVALID', 1)
-      else verified.push({ id, channelId, publisher: item.snippet.channelTitle, privacyStatus: 'public' })
+      if (!item || item.failure) {
+        fail(item?.failure ?? 'DEFERRED', 1)
+        if (item?.outage) failures[id] = 'outage'
+        if (item?.failure === 'NOT_RETURNED') failures[id] = 'unavailable'
+      } else if (['private', 'unlisted'].includes(item.status?.privacyStatus)
+        || (item.snippet?.channelId && item.snippet.channelId !== channelId)) {
+        fail(item.snippet?.channelId && item.snippet.channelId !== channelId ? 'CHANNEL_INVALID' : 'NOT_PUBLIC', 1)
+        failures[id] = 'unavailable'
+      } else if (item.status?.privacyStatus !== 'public' || !item.snippet?.channelId || !item.snippet.channelTitle?.trim()) {
+        fail('INCOMPLETE_RESPONSE', 1)
+      } else verified.push({ id, channelId, publisher: item.snippet.channelTitle, privacyStatus: 'public' })
+    }
+    const failedCount = Object.keys(failures).length
+    if (failedCount) {
+      try {
+        const result = await client.rpc('service_record_video_failures', {
+          target_band_id: bandId, expected_version: rows[0].version, failures,
+        })
+        if (result.error) fail('FAILURE_RECORD_FAILED', failedCount)
+      } catch {
+        fail('FAILURE_RECORD_FAILED', failedCount)
+      }
     }
     if (!verified.length) continue
     try {

@@ -120,7 +120,13 @@ export async function publishCandidate(client, publicClient, locator, options={}
   if(verify.error || verify.data?.source_key!==sourceKey || !same(verify.data.content,payload)) fail('PROFILE_READBACK_FAILED')
   const visible=await publicClient.rpc('artist_profile_content',{target_band_id:event.bandId})
   if(visible.error || visible.data?.identity?.musicBrainzId!==event.musicBrainzId || visible.data?.bio!==payload.bio) fail('PROFILE_PUBLIC_READBACK_FAILED')
-  for(const kind of ['music','live']) if(!same(visible.data[kind],payload[kind].filter(v=>Date.parse(v.checkedAt)>(options.now??Date.now())-7*86400000))) fail('PROFILE_PUBLIC_READBACK_FAILED')
+  const isVisible = v => {
+    const failure = verify.data.video_failures?.[v.id]
+    const reason = failure?.source === sourceKey && failure.checkedAt === v.checkedAt ? failure.reason : null
+    const days = reason === 'outage' ? 29 : 7
+    return reason !== 'unavailable' && Date.parse(v.checkedAt) > (options.now ?? Date.now()) - days * 86400000
+  }
+  for(const kind of ['music','live']) if(!same(visible.data[kind],payload[kind].filter(isVisible))) fail('PROFILE_PUBLIC_READBACK_FAILED')
   return {...receipt,bandId:event.bandId,privateReadback:true,publicReadback:true,music:visible.data.music.length,live:visible.data.live.length,banner:Boolean(visible.data.banner)}
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
