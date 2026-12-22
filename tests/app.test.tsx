@@ -17,6 +17,8 @@ vi.mock('../src/useAccountStorage', () => ({ useAccountStorage: () => ({ bands: 
 vi.mock('../src/useAdminAccess', () => ({ useAdminAccess: () => ({ allowed: mocks.adminAllowed, error: '', reload: vi.fn() }) }))
 vi.mock('../src/AdminPanel', () => ({ AdminPanel: () => <section aria-label="관리자 공연 검수">관리자 편집기</section> }))
 beforeEach(() => {
+  // Keep the December 12 fixture upcoming regardless of the CI runner's date.
+  vi.setSystemTime(new Date('2026-12-01T03:00:00Z'))
   mocks.profileRpc.mockResolvedValue({error:{message:'detail migration unavailable'}})
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
   HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
