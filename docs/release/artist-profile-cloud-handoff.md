@@ -14,7 +14,7 @@
 - `private.artist_profile_applications`: source key별 불변 적용 receipt와 이전 내용. 기존 Storage 후보 JSON은 덮어쓰지 않는다.
 - `service_apply_artist_profile`: service_role만 실행. 현재 승인 상태/MBID/정확한 band version, profile CAS, 수동 잠금, source key 충돌, 출처·라이선스·영상 개수/시각 검증. 다른 아티스트·채널·공연 상태를 쓰지 않는다.
 - `service_artist_profile_state` / `service_artist_profile_manifest`: 서비스용 현재 값·적용 source key·버전·잠금 확인.
-- `artist_profile_content(target_band_id)`: 익명 공개 읽기. 승인/MBID/band version이 바뀌면 숨기며 manual/hidden 사진 모드는 자동 배너를 제외한다. 영상은 확인 후 7일이 지나면 공개 응답에서 제외한다.
+- `artist_profile_content(target_band_id)`: 익명 공개 읽기. 승인/MBID/band version이 바뀌면 숨기며 manual/hidden 사진 모드는 자동 배너를 제외한다. 영상은 마지막 검증 성공 후 5일이 되면 일일 artist-videos 작업에서 재검증한다. 기본 공개 기간은 7일이다. 네트워크 장애, 서버 오류, 요청 제한 또는 할당량 초과가 기록된 영상만 마지막 성공 시각부터 최대 29일까지 표시하고 매일 재시도한다. 정상 응답에서 누락되거나 비공개·채널 불일치가 확인되면 즉시 숨기며 재검증에 성공해야 다시 표시한다.
 - `admin_lock_artist_profile`: 관리자만 profile version을 확인해 상세 자동 갱신을 잠글 수 있다. 서비스는 이 잠금을 해제하지 못한다.
 
 2026-11-21 UTC 실제 적용: 이창섭 소개·Commons 사진, Ado 소개·MV/live 각 1개(삽화 제외), MCR 소개·Commons 사진·MV/live 각 1개. 각각 기존 run `5054d095-437d-429f-8f33-7599d85b6bc3`의 이창섭/MCR attempt 1, Ado attempt 2를 재검증해 적용했으며 원본 후보/버전/상태를 변경하지 않았다. 세 팀의 적용 receipt는 각각 1건이다. 같은 입력 재실행은 외부 재조사·두 번째 쓰기 없이 `already_applied` 및 공개 재읽기로 복구한다. 실리카겔은 여전히 unreviewed이며 상세 적용/receipt 0건이다. 기존 네 팀의 band updated_at과 검수 상태는 그대로다.
@@ -30,7 +30,7 @@ await server.rpc('service_artist_profile_manifest')
 await server.rpc('service_artist_profile_state', { target_band_id: bandId })
 ```
 
-현재 상세가 없는 기존 승인 아티스트 최대 4팀을 우선 조사한다. 기존 공개 영상의 확인 시각이 5일 이상 됐거나 신원/원본 version·출처에 실제 변화가 있으면 신규 조사보다 갱신을 우선한다. 이미 게시된 동일 source key, 변경 없는 보류·수동 잠금·재시도 전 항목은 재생성하지 않는다. 영상은 7일 후 숨겨지므로 갱신 대상과 현재 공개 응답의 실제 개수를 확인한다. 과거 후보 이벤트를 복사할 때 확인 시각만 바꿔 검증 완료로 만들지 않는다.
+현재 상세가 없는 기존 승인 아티스트 최대 4팀을 우선 조사한다. 기존 공개 영상의 확인 시각이 5일 이상 됐거나 신원/원본 version·출처에 실제 변화가 있으면 신규 조사보다 갱신을 우선한다. 이미 게시된 동일 source key, 변경 없는 보류·수동 잠금·재시도 전 항목은 재생성하지 않는다. 영상은 장애 기록에 따라 공개 기한이 달라지므로 갱신 대상과 현재 공개 응답의 실제 개수를 확인한다. 과거 후보 이벤트를 복사할 때 확인 시각만 바꿔 검증 완료로 만들지 않는다.
 
 기존 `scripts/artist-profile-state.mjs`의 immutable create 계약으로 후보를 보존한 다음, 동일 run/band/attempt locator JSON을 UTF-8 ignored 파일에 작성하고 다음 **지원 CLI만** 사용한다.
 
